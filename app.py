@@ -6,7 +6,9 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 
 from dotenv import load_dotenv
 from slack_bolt import App
-from slack_bolt.adapter.socket_mode import SocketModeHandler
+# Use the websocket-client based implementation; the default "builtin" client
+# can get stuck in a connect -> BrokenPipe -> reconnect loop.
+from slack_bolt.adapter.socket_mode.websocket_client import SocketModeHandler
 
 from trivia.bot import register_handlers
 from health_check import get_monitor
@@ -81,8 +83,11 @@ def setup_error_monitoring() -> None:
                     logger.debug(f"Captured error message: {msg}")
                     monitor.record_error()
 
+    # Bolt logs under "slack_bolt.App" (capital A) and slack_sdk may log under its
+    # own names, so attach to the root logger rather than a single case-sensitive
+    # name. The handler only reacts to ERROR records mentioning a broken pipe.
     handler = ErrorMonitoringHandler()
-    logging.getLogger("slack_bolt.app").addHandler(handler)
+    logging.getLogger().addHandler(handler)
     logger.info("Error monitoring handler installed")
 
 
@@ -90,7 +95,10 @@ if __name__ == "__main__":
     def emergency_shutdown():
         """Called by health monitor when too many errors are detected."""
         logger.critical("Emergency shutdown triggered by health monitor")
-        sys.exit(1)
+        # This runs on a Slack client thread, where sys.exit() would only end that
+        # thread and leave the process looping. Hard-exit so the platform restarts us.
+        logging.shutdown()
+        os._exit(1)
 
     monitor = get_monitor()
     monitor.exit_callback = emergency_shutdown
